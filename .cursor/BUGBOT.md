@@ -10,7 +10,6 @@ This public repo holds PMC's reusable GitHub Actions workflows (`.github/workflo
 
 - Nothing here is vendored or generated. Review `.github/workflows/`, `composites/`, `templates/` and `README.md`.
 - `composites/sync-vip-prod/slack-payload.json` is a Slack message template. Report only changes that break it (invalid JSON, a placeholder the action no longer sets), not wording.
-- Agent instruction files are not code: `.claude/rules/**`, `.cursor/rules/**` and `.codex/config.toml` are generated from `.agents/rules/`, and `.oat/**` is workflow tooling. Do not review them as code.
 
 ## Reference docs (not loaded automatically)
 
