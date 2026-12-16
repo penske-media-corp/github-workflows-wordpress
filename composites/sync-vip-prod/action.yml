@@ -47,6 +47,7 @@ runs:
       uses: actions/checkout@v4
       with:
         repository: "penske-media-corp/pmc-jenkins-scripts"
+        ref: b35c291204ad445877d6f3c094eb47aea51dc4eb
         fetch-depth: 1
         path: 'jenkins-scripts'
         ssh-key: ${{ inputs.SSH_KEY }}
