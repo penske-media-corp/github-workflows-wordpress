@@ -1,0 +1,33 @@
+name: Workflow scripts
+on:
+  pull_request:
+    paths:
+      - '.github/scripts/**'
+      - '.github/workflows/ci.yml'
+      - '.github/workflows/pmc-qa-vip-go.yml'
+      - '.github/workflows/qat.yml'
+      - 'composites/**'
+permissions: {}
+concurrency:
+  group: scripts-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions: { contents: read }
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - working-directory: .github/scripts
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          npx tsc --noEmit
+          node --test compatibility.test.ts '../../composites/**/*.test.ts'
+      - name: Check vendored shell
+        run: shellcheck -S error composites/vip-rsync/vip-sync-lib.sh

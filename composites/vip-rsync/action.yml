@@ -1,0 +1,29 @@
+name: VIP local projection
+description: Apply VIP file selection in a disposable destination checkout.
+inputs:
+  source:
+    description: Source relative to workspace
+    required: true
+  destination:
+    description: VIP directory under dest
+    required: true
+  protected_directories:
+    description: Pipe-separated directory names
+    default: ''
+  dry_run:
+    description: Report the transfer without modifying the destination
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      with:
+        node-version: 24
+    - shell: bash
+      env:
+        SOURCE: ${{ inputs.source }}
+        DESTINATION: ${{ inputs.destination }}
+        PROTECTED: ${{ inputs.protected_directories }}
+        DRY_RUN: ${{ inputs.dry_run }}
+      # TODO(confirm): node from GITHUB_ACTION_PATH not yet proven
+      run: node "$GITHUB_ACTION_PATH/main.ts"

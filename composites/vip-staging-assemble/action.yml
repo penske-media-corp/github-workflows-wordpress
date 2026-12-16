@@ -1,0 +1,59 @@
+name: Assemble VIP staging
+description: Rebuild one allowlisted staging slot with the VIP transfer rules.
+inputs:
+  plan:
+    description: Validated JSON from staging dispatch
+    required: true
+  dry_run:
+    description: Generate a status diff without committing
+    default: 'true'
+  git_email:
+    description: Commit identity
+    required: true
+  checkout_key:
+    description: Read-only VIP key for previews, non-admin staging writer for live transfers
+    required: true
+  source_token:
+    description: Read-only installation token
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      with:
+        node-version: 24
+    - id: guard
+      shell: bash
+      env:
+        PLAN: ${{ inputs.plan }}
+        DRY_RUN: ${{ inputs.dry_run }}
+        EVENT: ${{ github.event_name }}
+        PRIVATE: ${{ github.event.repository.private }}
+      # TODO(confirm): node from GITHUB_ACTION_PATH not yet proven
+      run: node "$GITHUB_ACTION_PATH/main.ts" validate
+    - if: steps.guard.outputs.slot != ''
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      with:
+        repository: ${{ steps.guard.outputs.repo }}
+        ref: refs/heads/${{ steps.guard.outputs.slot }}
+        path: dest
+        ssh-key: ${{ inputs.checkout_key }}
+        fetch-depth: 0
+        # Shadow comparison polls the destination with the read-only key.
+        persist-credentials: ${{ inputs.dry_run == 'false' || fromJSON(inputs.plan).base != '' }}
+    - id: assemble
+      shell: bash
+      env:
+        PLAN: ${{ inputs.plan }}
+        DRY_RUN: ${{ inputs.dry_run }}
+        SOURCE_READ_TOKEN: ${{ inputs.source_token }}
+        GIT_EMAIL: ${{ inputs.git_email }}
+      # TODO(confirm): node from GITHUB_ACTION_PATH not yet proven
+      run: node "$GITHUB_ACTION_PATH/main.ts" assemble
+    - if: always() && inputs.dry_run == 'true' && steps.assemble.outputs.diff != ''
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      with:
+        name: vip-staging-diff
+        path: ${{ steps.assemble.outputs.diff }}
+        retention-days: 7
+        if-no-files-found: error

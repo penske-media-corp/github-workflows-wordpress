@@ -1,0 +1,114 @@
+name: Sync to wpcomvip repo
+description: Project one repository or one theme into its production checkout.
+inputs:
+  enabled:
+    description: Pass the caller repository variable VIP_PROD_SYNC_ENABLED
+    default: 'false'
+  exclude_instructions:
+    description: Enable only after a separate review of deletions
+    default: 'false'
+  destination_repo:
+    description: Full VIP repository
+    required: true
+  destination_branch:
+    description: Production branch
+    required: true
+  destination_directory:
+    description: Directory under the destination
+    required: true
+  protected_directories:
+    description: Pipe-separated plugin or theme directory names
+    default: ''
+  GIT_EMAIL:
+    description: Sync identity email
+    required: true
+  SSH_KEY:
+    description: VIP destination identity
+    required: true
+  SLACK_WEBHOOK_URL:
+    description: Optional production failure notification
+    default: ''
+  source_repository:
+    description: Source repository
+    default: ${{ github.repository }}
+  source_ref:
+    description: Immutable source revision
+    default: ${{ github.sha }}
+  source_directory:
+    description: Root or themes/<slug>
+    default: '.'
+  require_latest_for_path:
+    description: Skip superseded revisions
+    default: 'false'
+  dry_run:
+    description: Stage and report without pushing
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      with:
+        node-version: 24
+    - id: validate
+      shell: bash
+      env:
+        PRIVATE: ${{ github.event.repository.private }}
+        ENABLED: ${{ inputs.enabled }}
+        DRY_RUN: ${{ inputs.dry_run }}
+        SOURCE_REPO: ${{ inputs.source_repository }}
+        SOURCE_REF: ${{ inputs.source_ref }}
+        SOURCE_PATH: ${{ inputs.source_directory }}
+        REPO: ${{ inputs.destination_repo }}
+        BRANCH: ${{ inputs.destination_branch }}
+        DIRECTORY: ${{ inputs.destination_directory }}
+        PROTECTED: ${{ inputs.protected_directories }}
+        EXCLUDE_INSTRUCTIONS: ${{ inputs.exclude_instructions }}
+        LATEST: ${{ inputs.require_latest_for_path }}
+      # TODO(confirm): node from GITHUB_ACTION_PATH not yet proven
+      run: node "$GITHUB_ACTION_PATH/main.ts" validate
+    - if: steps.validate.outputs.ready == 'true'
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      with:
+        repository: ${{ inputs.source_repository }}
+        ref: ${{ inputs.source_ref }}
+        path: source
+        fetch-depth: ${{ (inputs.require_latest_for_path == 'true' || inputs.source_directory != '.') && '0' || '1' }}
+        persist-credentials: ${{ inputs.require_latest_for_path == 'true' }}
+    - if: steps.validate.outputs.ready == 'true'
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      with:
+        repository: ${{ inputs.destination_repo }}
+        ref: refs/heads/${{ inputs.destination_branch }}
+        path: dest
+        fetch-depth: 1
+        ssh-key: ${{ inputs.SSH_KEY }}
+        persist-credentials: ${{ inputs.dry_run != 'true' }}
+    - if: steps.validate.outputs.ready == 'true'
+      shell: bash
+      env:
+        PRIVATE: ${{ github.event.repository.private }}
+        ENABLED: ${{ inputs.enabled }}
+        DRY_RUN: ${{ inputs.dry_run }}
+        SOURCE_REPO: ${{ inputs.source_repository }}
+        SOURCE_REF: ${{ inputs.source_ref }}
+        SOURCE_PATH: ${{ inputs.source_directory }}
+        REPO: ${{ inputs.destination_repo }}
+        BRANCH: ${{ inputs.destination_branch }}
+        DIRECTORY: ${{ inputs.destination_directory }}
+        PROTECTED: ${{ inputs.protected_directories }}
+        EXCLUDE_INSTRUCTIONS: ${{ inputs.exclude_instructions }}
+        LATEST: ${{ inputs.require_latest_for_path }}
+        GIT_EMAIL: ${{ inputs.GIT_EMAIL }}
+      # TODO(confirm): node from GITHUB_ACTION_PATH not yet proven
+      run: node "$GITHUB_ACTION_PATH/main.ts" sync
+    - if: >-
+        failure() && inputs.dry_run != 'true' && inputs.SLACK_WEBHOOK_URL != ''
+      uses: slackapi/slack-github-action@70cd7be8e40a46e8b0eced40b0de447bdb42f68e # v1.26.0
+      with:
+        payload-file-path: ${{ github.action_path }}/slack-payload.json
+      env:
+        PAYLOAD_VAR_SOURCE: ${{ github.repository }}:${{ github.ref_name }}
+        PAYLOAD_VAR_DESTINATION: ${{ inputs.destination_repo }}:${{ inputs.destination_branch }}
+        PAYLOAD_VAR_DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        SLACK_WEBHOOK_URL: ${{ inputs.SLACK_WEBHOOK_URL }}
+        SLACK_WEBHOOK_TYPE: INCOMING_WEBHOOK
