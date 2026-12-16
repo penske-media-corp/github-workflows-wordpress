@@ -1,0 +1,141 @@
+name: Deploy PMCQA sites
+on:
+  workflow_call:
+    inputs:
+      TARGETS: { type: string, required: true }
+      SITE_SCOPE: { type: string, default: branch }
+      ENVIRONMENT: { type: string, default: '' }
+      RUN_QAT: { type: boolean, default: true }
+      dry_run: { type: boolean, default: true }
+      # Manual per-branch deploy from main. The caller resolves the branch to an exact commit.
+      SOURCE_BRANCH: { type: string, default: '' }
+      SOURCE_SHA: { type: string, default: '' }
+    secrets:
+      PMCQA_DEPLOY_SSH_KEY: { required: false }
+      GITHUB_READ_ONLY_SSH_KEY: { required: false }
+      SOURCE_APP_PRIVATE_KEY: { required: false }
+      CHECKLY_API_KEY: { required: false }
+      CHECKLY_ACCOUNT_ID: { required: false }
+permissions: {}
+jobs:
+  plan:
+    if: >-
+      github.repository_owner == 'penske-media-corp' && github.event.repository.private &&
+      github.actor != 'dependabot[bot]' &&
+      ((inputs.SOURCE_BRANCH == '' && inputs.SOURCE_SHA == '' &&
+      ((inputs.SITE_SCOPE == 'branch' && inputs.ENVIRONMENT == '' &&
+      github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'feature/')) ||
+      (inputs.SITE_SCOPE == 'shared' && inputs.ENVIRONMENT == 'pmcqa-shared' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/main'))) ||
+      (inputs.SITE_SCOPE == 'branch' && inputs.ENVIRONMENT == '' &&
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      startsWith(inputs.SOURCE_BRANCH, 'feature/') && inputs.SOURCE_SHA != ''))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      folder: ${{ steps.plan.outputs.folder }}
+      qat: ${{ steps.plan.outputs.qat }}
+      sources: ${{ steps.plan.outputs.sources }}
+    steps:
+      - id: plan
+        uses: penske-media-corp/pmc-github-actions/actions/pmcqa/site-deploy@v1
+        with:
+          operation: plan
+          targets: ${{ inputs.TARGETS }}
+          scope: ${{ inputs.SITE_SCOPE }}
+          source_branch: ${{ inputs.SOURCE_BRANCH }}
+          source_sha: ${{ inputs.SOURCE_SHA }}
+  deploy:
+    needs: plan
+    # TODO: keep this lane through phase one. Remove the legacy path after cutover.
+    if: >-
+      vars.PMCQA_DEPLOY_ENABLED == 'true' && vars.PMCQA_DEPLOY_MODE == 'gha' &&
+      (github.event.repository.name != 'pmc-themes' || vars.PMCQA_CLEANUP_READY == 'true')
+    runs-on: [self-hosted, linux, x64, 2xlarge]
+    permissions: { contents: read, pull-requests: write }
+    environment: ${{ inputs.ENVIRONMENT }}
+    concurrency:
+      group: pmcqa-${{ inputs.SITE_SCOPE }}-${{ needs.plan.outputs.folder }}
+      cancel-in-progress: false
+    timeout-minutes: 30
+    steps:
+      - if: github.event.repository.name == 'pmc-themes'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          path: authority
+          sparse-checkout: themes.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - if: github.event.repository.name == 'pmc-themes' || inputs.SITE_SCOPE == 'shared'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.SOURCE_SHA || github.event.pull_request.head.sha || github.sha }}
+          path: revision
+          persist-credentials: false
+      # TODO: provision the read-only App for monorepo dependencies.
+      - if: github.event.repository.name == 'pmc-themes' && inputs.SITE_SCOPE == 'branch' && !inputs.dry_run
+        id: app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ vars.SOURCE_APP_ID }}
+          private-key: ${{ secrets.SOURCE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ needs.plan.outputs.sources }}
+          permission-contents: read
+      # TODO: restrict the new key to selected private caller repositories.
+      - id: deploy
+        uses: penske-media-corp/pmc-github-actions/actions/pmcqa/site-deploy@v1
+        with:
+          operation: deploy
+          targets: ${{ inputs.TARGETS }}
+          scope: ${{ inputs.SITE_SCOPE }}
+          dry_run: ${{ inputs.dry_run }}
+          source_branch: ${{ inputs.SOURCE_BRANCH }}
+          source_sha: ${{ inputs.SOURCE_SHA }}
+        env:
+          DEPLOY_ENABLED: ${{ vars.PMCQA_DEPLOY_ENABLED }}
+          KNOWN_HOSTS: ${{ vars.PMCQA_SSH_KNOWN_HOSTS }}
+          DEPLOY_KEY: ${{ secrets.PMCQA_DEPLOY_SSH_KEY }}
+          READ_KEY: ${{ secrets.GITHUB_READ_ONLY_SSH_KEY }}
+          SOURCE_READ_TOKEN: ${{ steps.app.outputs.token }}
+      - if: '!inputs.dry_run'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: deploy-manifest
+          path: ${{ steps.deploy.outputs.manifest }}
+          if-no-files-found: error
+          retention-days: 14
+      - if: github.event_name == 'pull_request' && !inputs.dry_run
+        uses: mshick/add-pr-comment@b8f338c590a895d50bcbfa6c5859251edc8952fc # v2
+        with:
+          message-id: pmcqa-deploy
+          message-path: ${{ steps.deploy.outputs.comment }}
+  qat:
+    needs: [plan, deploy]
+    if: >-
+      vars.PMCQA_DEPLOY_ENABLED == 'true' && inputs.RUN_QAT && !inputs.dry_run &&
+      inputs.SITE_SCOPE == 'branch' && inputs.SOURCE_BRANCH == '' && needs.plan.outputs.qat != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.qat) }}
+    runs-on: ubuntu-latest
+    permissions: { contents: read, pull-requests: write }
+    timeout-minutes: 90
+    concurrency:
+      group: qat-${{ github.repository }}-${{ needs.plan.outputs.folder }}-${{ matrix.slug }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: penske-media-corp/pmc-github-actions/actions/tests/checkly-project@v1
+        with:
+          CHECKLY_ACCOUNT_ID: ${{ secrets.CHECKLY_ACCOUNT_ID }}
+          CHECKLY_API_KEY: ${{ secrets.CHECKLY_API_KEY }}
+          ENVIRONMENT_URL: ${{ matrix.url }}
+          HASH_URL: ${{ matrix.hash }}
+          WORKING_DIRECTORY: ${{ matrix.path }}

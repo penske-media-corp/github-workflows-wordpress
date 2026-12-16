@@ -20,6 +20,7 @@ on:
       CHECKLY_ACCOUNT_ID:
         required: false
 
+permissions: {}
 jobs:
   qat:
     name: Playwright Tests
@@ -28,7 +29,7 @@ jobs:
       pull-requests: write  # Required to comment on PRs
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    if: ${{ github.repository != 'penske-media-corp/github-workflows-wordpress' }}
+    if: ${{ vars.PMCQA_DEPLOY_MODE != 'gha' && github.repository != 'penske-media-corp/github-workflows-wordpress' }}
 
     concurrency:
       group: ${{ github.ref_name || github.run_id }}-qat-check
@@ -36,12 +37,16 @@ jobs:
     
     steps:
       - name: Check out code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set environment variables
+        env:
+          QA_SITE_DOMAIN: ${{ inputs.QA_SITE_DOMAIN }}
+          THEME_NAME: ${{ inputs.THEME_NAME }}
         run: |
+          set -euo pipefail
           # GITHUB_HEAD_REF will only be set during a PR
-          if [[ "${GITHUB_HEAD_REF}" != "" ]]; then
+          if [[ "${GITHUB_HEAD_REF:-}" != "" ]]; then
             # This is a pull request
             BRANCH_NAME=${GITHUB_HEAD_REF#*/}
           else
@@ -53,16 +58,16 @@ jobs:
           #
           # @see https://penskemedia.atlassian.net/wiki/x/IICBW
           if [[ "$BRANCH_NAME" == "main" ]]; then
-            ENVIRONMENT_URL="https://${{ inputs.QA_SITE_DOMAIN }}"
-            HASH_URL="https://${{ inputs.QA_SITE_DOMAIN }}/wp-content-vipgo/themes/vip/${{ inputs.THEME_NAME }}/version-hash"
+            ENVIRONMENT_URL="https://${QA_SITE_DOMAIN}"
+            HASH_URL="https://${QA_SITE_DOMAIN}/wp-content-vipgo/themes/vip/${THEME_NAME}/version-hash"
           else
-            ENVIRONMENT_URL="https://${BRANCH_NAME}.${{ inputs.QA_SITE_DOMAIN }}"
-            HASH_URL="https://${BRANCH_NAME}.${{ inputs.QA_SITE_DOMAIN }}/wp-content-vipgo-sites/${BRANCH_NAME}/themes/vip/${{ inputs.THEME_NAME }}/version-hash"
+            ENVIRONMENT_URL="https://${BRANCH_NAME}.${QA_SITE_DOMAIN}"
+            HASH_URL="https://${BRANCH_NAME}.${QA_SITE_DOMAIN}/wp-content-vipgo-sites/${BRANCH_NAME}/themes/vip/${THEME_NAME}/version-hash"
           fi
 
           # Convert URLs to lowercase and export to environment
-          echo "ENVIRONMENT_URL=$(echo $ENVIRONMENT_URL | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
-          echo "HASH_URL=$(echo $HASH_URL | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV      
+          echo "ENVIRONMENT_URL=$(echo "$ENVIRONMENT_URL" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
+          echo "HASH_URL=$(echo "$HASH_URL" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
 
       - name: Quality Assurance Testing (QAT)
         id: qat
@@ -74,3 +79,50 @@ jobs:
           CHECKLY_API_KEY: ${{ secrets.CHECKLY_API_KEY }}
           ENVIRONMENT_URL: ${{ env.ENVIRONMENT_URL }}
           HASH_URL: ${{ env.HASH_URL }}  
+
+  plan:
+    if: >-
+      vars.PMCQA_DEPLOY_ENABLED == 'true' &&
+      vars.PMCQA_DEPLOY_MODE == 'gha' &&
+      github.repository_owner == 'penske-media-corp' && github.event.repository.private &&
+      github.actor != 'dependabot[bot]' && inputs.THEME_NAME != '' && inputs.QA_SITE_DOMAIN != '' &&
+      ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'feature/')) || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      folder: ${{ steps.plan.outputs.folder }}
+      qat: ${{ steps.plan.outputs.qat }}
+    steps:
+      - id: plan
+        uses: penske-media-corp/pmc-github-actions/actions/pmcqa/site-deploy@v1
+        with:
+          operation: plan
+          scope: ${{ github.event_name == 'push' && 'shared' || 'branch' }}
+          targets: >-
+            ${{ format('[{{"slug":{0},"path":".","qa_site_domain":{1}}}]', toJSON(inputs.THEME_NAME), toJSON(inputs.QA_SITE_DOMAIN || vars.PMCQA_SITE_DOMAIN)) }}
+  direct-qat:
+    name: Direct Playwright Tests
+    needs: plan
+    if: vars.PMCQA_DEPLOY_MODE == 'gha' && vars.PMCQA_DEPLOY_ENABLED == 'true' && needs.plan.outputs.qat != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions: { contents: read, pull-requests: write }
+    strategy:
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.qat) }}
+    concurrency:
+      group: qat-${{ github.repository }}-${{ needs.plan.outputs.folder }}-${{ matrix.slug }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: penske-media-corp/pmc-github-actions/actions/tests/checkly-project@v1
+        with:
+          CHECKLY_ACCOUNT_ID: ${{ secrets.CHECKLY_ACCOUNT_ID }}
+          CHECKLY_API_KEY: ${{ secrets.CHECKLY_API_KEY }}
+          ENVIRONMENT_URL: ${{ matrix.url }}
+          HASH_URL: ${{ matrix.hash }}
+          WORKING_DIRECTORY: ${{ matrix.path }}

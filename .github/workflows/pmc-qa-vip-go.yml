@@ -7,19 +7,27 @@ on:
         description: 'Theme repository name'
         required: true
         type: string
+      QA_SITE_DOMAIN: { type: string, default: '' }
     secrets:
+      PMCQA_DEPLOY_SSH_KEY: { required: false }
+      GITHUB_READ_ONLY_SSH_KEY: { required: false }
       JENKINS_BUILD_TOKEN:
         description: 'Jenkins build token for authentication'
-        required: true
+        required: false
 
+permissions: {}
 jobs:
   validate-inputs:
     name: "Validate Required Inputs"
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Check theme input
+        env:
+          THEME_NAME: ${{ inputs.THEME_NAME }}
         run: |
-          if [ -z "${{ inputs.THEME_NAME }}" ]; then
+          set -euo pipefail
+          if [ -z "$THEME_NAME" ]; then
             echo "❌ Error: 'THEME_NAME' input is required but not provided"
             echo "💡 Please specify the THEME_NAME parameter when calling this workflow"
             echo "Example:"
@@ -27,9 +35,10 @@ jobs:
             echo "    THEME_NAME: your-theme-name"
             exit 1
           fi
-          echo "✅ Theme input validated: ${{ inputs.THEME_NAME }}"
+          echo "✅ Theme input validated: $THEME_NAME"
 
-  pmc-qa-vip-go:
+  jenkins:
+    if: vars.PMCQA_DEPLOY_MODE != 'gha'
     name: "PMC QA VIP Go"
     needs: validate-inputs
     uses: penske-media-corp/pmc-github-actions/.github/workflows/pmc-qa-vip-go.yml@main
@@ -37,3 +46,22 @@ jobs:
       THEME_NAME: ${{ inputs.THEME_NAME }}
     secrets:
       JENKINS_BUILD_TOKEN: ${{ secrets.JENKINS_BUILD_TOKEN }}
+
+  direct:
+    needs: validate-inputs
+    if: >-
+      vars.PMCQA_DEPLOY_ENABLED == 'true' && vars.PMCQA_DEPLOY_MODE == 'gha' &&
+      github.repository_owner == 'penske-media-corp' && github.event.repository.private &&
+      github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'feature/') && github.actor != 'dependabot[bot]'
+    permissions: { contents: read, pull-requests: write }
+    # TODO(confirm): verify nested local workflow resolution from a different caller repo.
+    uses: ./.github/workflows/qa-deploy.yml
+    with:
+      TARGETS: >-
+        ${{ format('[{{"slug":{0},"path":".","qa_site_domain":{1}}}]', toJSON(inputs.THEME_NAME), toJSON(inputs.QA_SITE_DOMAIN || vars.PMCQA_SITE_DOMAIN)) }}
+      RUN_QAT: false
+      dry_run: false
+    secrets:
+      PMCQA_DEPLOY_SSH_KEY: ${{ secrets.PMCQA_DEPLOY_SSH_KEY }}
+      GITHUB_READ_ONLY_SSH_KEY: ${{ secrets.GITHUB_READ_ONLY_SSH_KEY }}
